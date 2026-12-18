@@ -53,6 +53,27 @@ npm run dev
 | `npm run lint` | Run ESLint |
 | `npm run test` | Run tests once |
 | `npm run test:watch` | Run tests in watch mode |
+| `npm run test:e2e` | Run Playwright end-to-end tests |
+
+## Tests
+
+**Component tests** (Vitest + Testing Library) mock the API and need nothing else:
+
+```bash
+npm run test
+```
+
+**End-to-end tests** (Playwright) log in through the real UI and talk to the real API:
+
+```bash
+# once: download the browser
+npx playwright install chromium
+
+# the API must be running (intaker-test-api: docker compose up -d), on http://localhost:5080
+npm run test:e2e
+```
+
+The dev server on port 8080 starts automatically, or an already running one is reused. The tests log in as seeded users (password `pass1234`). Each test creates its own task through the API and deletes it at the end; deleting the task also deletes its comments. To point the tests elsewhere, set `E2E_BASE_URL` and `E2E_API_URL`. Failure screenshots and traces are written to `test-results/`, and the HTML report to `playwright-report/`.
 
 ## Project structure
 
