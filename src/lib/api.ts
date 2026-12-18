@@ -12,6 +12,8 @@ interface AuthResponse {
 interface ErrorResponse {
   message: string;
   errors?: Record<string, string[]>;
+  /** HTTP status of the failed request (e.g. 409 for a concurrent change). */
+  status?: number;
 }
 
 // --- Core request helper ---
@@ -49,7 +51,7 @@ async function apiRequest<T>(
     const errorData: ErrorResponse = await response.json().catch(() => ({
       message: "An unexpected error occurred",
     }));
-    throw errorData;
+    throw { ...errorData, status: response.status } as ErrorResponse;
   }
 
   // 204 No Content
@@ -111,6 +113,8 @@ export interface BoardTaskDto {
   title: string;
   assigneeId: string | null;
   assigneeName: string | null;
+  /** Number of (non-deleted) comments on the task. */
+  commentCount: number;
 }
 
 export interface SprintBoardDto {
@@ -166,6 +170,8 @@ export interface TaskDto {
   createdByUserId: string;
   createdAtUtc: string;
   updatedAtUtc: string | null;
+  /** Number of (non-deleted) comments on the task. */
+  commentCount: number;
 }
 
 // --- Task endpoints ---
@@ -214,6 +220,83 @@ export async function updateTaskStatus(
     method: "PATCH",
     body: JSON.stringify({ status }),
   });
+}
+
+// --- Comment types ---
+
+export interface CommentDto {
+  id: string;
+  taskId: string;
+  authorId: string;
+  authorName: string;
+  /** null for deleted comments (shown as a placeholder). */
+  body: string | null;
+  createdAtUtc: string;
+  editedAtUtc: string | null;
+  isDeleted: boolean;
+  /** Concurrency token: send it back when editing or deleting. */
+  rowVersion: string;
+  canEdit: boolean;
+  canDelete: boolean;
+}
+
+export interface CommentPageDto {
+  /** Oldest first. */
+  items: CommentDto[];
+  /** Pass as `before` to load earlier comments; null when there are none. */
+  nextCursor: string | null;
+}
+
+// --- Comment endpoints ---
+
+export async function getComments(taskId: string, before?: string | null): Promise<CommentPageDto> {
+  const query = before ? `?before=${encodeURIComponent(before)}` : "";
+  return apiRequest<CommentPageDto>(`/api/tasks/${taskId}/comments${query}`);
+}
+
+/**
+ * Adds a comment. Reuse the same idempotencyKey when retrying the same submission:
+ * the API then returns the original comment instead of creating a duplicate.
+ */
+export async function createComment(
+  taskId: string,
+  body: string,
+  idempotencyKey: string
+): Promise<CommentDto> {
+  return apiRequest<CommentDto>(`/api/tasks/${taskId}/comments`, {
+    method: "POST",
+    headers: { "Idempotency-Key": idempotencyKey },
+    body: JSON.stringify({ body }),
+  });
+}
+
+export async function updateComment(
+  taskId: string,
+  commentId: string,
+  body: string,
+  rowVersion: string
+): Promise<CommentDto> {
+  return apiRequest<CommentDto>(`/api/tasks/${taskId}/comments/${commentId}`, {
+    method: "PUT",
+    body: JSON.stringify({ body, rowVersion }),
+  });
+}
+
+export async function deleteComment(taskId: string, commentId: string, rowVersion: string): Promise<void> {
+  await apiRequest<void>(
+    `/api/tasks/${taskId}/comments/${commentId}?rowVersion=${encodeURIComponent(rowVersion)}`,
+    { method: "DELETE" }
+  );
+}
+
+// --- UI settings ---
+
+export interface UiSettingsDto {
+  comments: { maxLength: number; pageSize: number };
+}
+
+export async function getUiSettings(): Promise<UiSettingsDto> {
+  return apiRequest<UiSettingsDto>("/api/settings/ui");
 }
 
 // --- Team types ---
