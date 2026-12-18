@@ -41,6 +41,7 @@ import {
   type ErrorResponse,
 } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
+import { TaskComments } from "@/components/TaskComments";
 
 function getInitials(name: string | null): string {
   if (!name) return "?";
@@ -76,6 +77,7 @@ export function TaskDetailDialog({
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [form, setForm] = useState({ title: "", description: "", assigneeId: "" });
+  const [commentCount, setCommentCount] = useState(0);
 
   useEffect(() => {
     if (!taskId || !open) {
@@ -87,6 +89,7 @@ export function TaskDetailDialog({
     getTask(taskId)
       .then((t) => {
         setTask(t);
+        setCommentCount(t.commentCount ?? 0);
         setForm({
           title: t.title,
           description: t.description || "",
@@ -115,6 +118,7 @@ export function TaskDetailDialog({
         assigneeId: form.assigneeId || null,
       });
       setTask(updated);
+      setCommentCount(updated.commentCount ?? 0);
       setEditing(false);
       toast({ title: "Task updated" });
       onUpdated();
@@ -165,7 +169,7 @@ export function TaskDetailDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
         {loading ? (
           <div className="flex items-center justify-center py-12">
             <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
@@ -291,6 +295,15 @@ export function TaskDetailDialog({
                   </div>
                 )}
               </div>
+              <div className="border-t pt-4">
+                <TaskComments
+                  taskId={task.id}
+                  onCountChange={(delta) => {
+                    setCommentCount((c) => Math.max(0, c + delta));
+                    onUpdated(); // refresh the board so the card count stays right
+                  }}
+                />
+              </div>
             </div>
             <DialogFooter className="gap-2 sm:gap-0">
               <AlertDialog>
@@ -304,7 +317,9 @@ export function TaskDetailDialog({
                   <AlertDialogHeader>
                     <AlertDialogTitle>Delete Task</AlertDialogTitle>
                     <AlertDialogDescription>
-                      Are you sure? This cannot be undone.
+                      {commentCount > 0
+                        ? `Are you sure? This will also delete ${commentCount} comment${commentCount === 1 ? "" : "s"}. This cannot be undone.`
+                        : "Are you sure? This cannot be undone."}
                     </AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>
