@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Loader2, MessageSquare, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -43,6 +43,22 @@ function getInitials(name: string): string {
     .slice(0, 2);
 }
 
+/**
+ * Puts a freshly loaded thread on screen without dropping comments that were sent while it was
+ * loading: the response may have been produced before they were saved.
+ */
+function mergeLoaded(loaded: CommentDto[], current: ThreadItem[]): ThreadItem[] {
+  const loadedIds = new Set(loaded.map((c) => c.id));
+  const newest = loaded.length > 0 ? Date.parse(loaded[loaded.length - 1].createdAtUtc) : -Infinity;
+  return [
+    ...loaded,
+    ...current.filter((c) => !loadedIds.has(c.id) && (c.pending || Date.parse(c.createdAtUtc) >= newest)),
+  ];
+}
+
+/** Joins two texts the user typed, so neither replaces the other. */
+const joinText = (first: string, second: string) => (second.trim() ? `${first}\n\n${second}` : first);
+
 const isConflictOrGone = (err: ErrorResponse) => err.status === 409 || err.status === 404;
 
 export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
@@ -52,6 +68,7 @@ export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
   const [items, setItems] = useState<ThreadItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
 
   const [draft, setDraft] = useState("");
@@ -62,9 +79,32 @@ export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+  // The comment changed elsewhere while it was being edited: show that version next to the user's text.
+  const [editConflict, setEditConflict] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<CommentDto | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  const listRef = useRef<HTMLDivElement>(null);
+  // What to do with the scroll position after the next render of the thread.
+  const scrollToNewest = useRef(false);
+  const keepPositionFrom = useRef<{ top: number; height: number } | null>(null);
+  // Increased by every (re)load, so a slower "load earlier" response for the old thread is ignored.
+  const threadVersion = useRef(0);
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    if (scrollToNewest.current) {
+      list.scrollTop = list.scrollHeight;
+    } else if (keepPositionFrom.current) {
+      // Earlier comments were added above: stay on the comment the user was reading.
+      const { top, height } = keepPositionFrom.current;
+      list.scrollTop = top + list.scrollHeight - height;
+    }
+    scrollToNewest.current = false;
+    keepPositionFrom.current = null;
+  }, [items, loading]);
 
   const showError = useCallback(
     (title: string, err: unknown) => {
@@ -75,17 +115,41 @@ export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
   );
 
   const loadNewest = useCallback(async () => {
+    threadVersion.current++;
     setLoading(true);
+    setLoadFailed(false);
     try {
       const page = await getComments(taskId);
-      setItems(page.items);
+      scrollToNewest.current = true;
+      setItems((current) => mergeLoaded(page.items, current));
       setNextCursor(page.nextCursor);
-    } catch (err) {
-      showError("Failed to load comments", err);
+    } catch {
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
-  }, [taskId, showError]);
+  }, [taskId]);
+
+  /**
+   * Reloads the thread after a conflict, going back far enough to include the given comment.
+   * Returns its current state, or undefined if it is not in the thread.
+   */
+  const reloadAround = async (commentId: string): Promise<CommentDto | undefined> => {
+    threadVersion.current++;
+    let loaded: CommentDto[] = [];
+    let cursor: string | null = null;
+    let found: CommentDto | undefined;
+    do {
+      const page = await getComments(taskId, cursor);
+      loaded = [...page.items, ...loaded];
+      cursor = page.nextCursor;
+      found = page.items.find((c) => c.id === commentId);
+    } while (!found && cursor);
+
+    setItems((current) => mergeLoaded(loaded, current));
+    setNextCursor(cursor);
+    return found;
+  };
 
   useEffect(() => {
     setItems([]);
@@ -98,9 +162,13 @@ export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
 
   const loadEarlier = async () => {
     if (!nextCursor) return;
+    const version = threadVersion.current;
     setLoadingEarlier(true);
     try {
       const page = await getComments(taskId, nextCursor);
+      if (version !== threadVersion.current) return; // the thread was reloaded meanwhile
+      const list = listRef.current;
+      if (list) keepPositionFrom.current = { top: list.scrollTop, height: list.scrollHeight };
       setItems((current) => [...page.items, ...current]);
       setNextCursor(page.nextCursor);
     } catch (err) {
@@ -139,6 +207,7 @@ export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
       canDelete: false,
       pending: true,
     };
+    scrollToNewest.current = true;
     setItems((current) => [...current, optimistic]);
     setDraft("");
     setSending(true);
@@ -153,9 +222,10 @@ export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
       pendingSubmission.current = null;
       onCountChange?.(1);
     } catch (err) {
-      // Roll back and give the text back so the user can retry (with the same key).
+      // Roll back and give the text back so the user can retry (with the same key),
+      // keeping anything typed while the request was in flight.
       setItems((current) => current.filter((c) => c.id !== tempId));
-      setDraft(body);
+      setDraft((typedSince) => joinText(body, typedSince));
       showError("Failed to add comment", err);
     } finally {
       setSending(false);
@@ -165,10 +235,40 @@ export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
   const startEdit = (comment: CommentDto) => {
     setEditingId(comment.id);
     setEditDraft(comment.body ?? "");
+    setEditConflict(false);
+  };
+
+  /** The comment was changed or deleted elsewhere: show its current state, but never drop the user's text. */
+  const recoverEdit = async (comment: CommentDto, body: string) => {
+    let latest: CommentDto | undefined;
+    try {
+      latest = await reloadAround(comment.id);
+    } catch (err) {
+      showError("Failed to reload comments", err); // the edit box stays open with the text
+      return;
+    }
+
+    if (latest && !latest.isDeleted) {
+      setEditConflict(true); // saving again uses the reloaded rowVersion
+      toast({
+        variant: "destructive",
+        title: "Comment was changed elsewhere",
+        description: "Your text is still here. Check the latest version, then save again or cancel.",
+      });
+    } else {
+      setEditingId(null);
+      setDraft((current) => joinText(body, current));
+      toast({
+        variant: "destructive",
+        title: "Comment was deleted elsewhere",
+        description: "Your text was moved to the new comment box.",
+      });
+    }
   };
 
   const handleSaveEdit = async (comment: CommentDto) => {
     const body = editDraft.trim();
+    if (savingEdit) return; // the keyboard shortcut is not disabled like the button
     if (!body || body.length > limits.maxLength) return;
     setSavingEdit(true);
     try {
@@ -178,14 +278,7 @@ export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
     } catch (err) {
       const apiErr = err as ErrorResponse;
       if (isConflictOrGone(apiErr)) {
-        // Changed or deleted elsewhere (other tab/device): show the current state.
-        toast({
-          variant: "destructive",
-          title: "Comment was changed elsewhere",
-          description: "We reloaded the comments. Please check and try again.",
-        });
-        setEditingId(null);
-        await loadNewest();
+        await recoverEdit(comment, body);
       } else {
         showError("Failed to update comment", err);
       }
@@ -216,7 +309,7 @@ export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
           title: "Comment was changed elsewhere",
           description: "We reloaded the comments. Please check and try again.",
         });
-        await loadNewest();
+        await reloadAround(comment.id).catch((e) => showError("Failed to reload comments", e));
       } else {
         showError("Failed to delete comment", err);
       }
@@ -238,7 +331,7 @@ export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
           <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" aria-label="Loading comments" />
         </div>
       ) : (
-        <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
+        <div ref={listRef} className="space-y-3 max-h-72 overflow-y-auto [overflow-anchor:none] pr-1">
           {nextCursor && (
             <Button
               variant="ghost"
@@ -252,7 +345,16 @@ export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
             </Button>
           )}
 
-          {items.length === 0 && (
+          {loadFailed && (
+            <div role="alert" className="flex items-center justify-between gap-2 text-sm text-destructive">
+              Couldn't load comments.
+              <Button variant="outline" size="sm" onClick={loadNewest}>
+                Try again
+              </Button>
+            </div>
+          )}
+
+          {!loadFailed && items.length === 0 && (
             <p className="text-sm text-muted-foreground italic">No comments yet — start the discussion.</p>
           )}
 
@@ -307,7 +409,20 @@ export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
                 {comment.isDeleted ? (
                   <p className="text-sm italic text-muted-foreground">Comment deleted</p>
                 ) : editingId === comment.id ? (
-                  <div className="space-y-2 mt-1">
+                  // data-cancel-on-escape: tells the task dialog that Escape here cancels the edit only.
+                  <div
+                    className="space-y-2 mt-1"
+                    data-cancel-on-escape
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && !savingEdit) setEditingId(null);
+                    }}
+                  >
+                    {editConflict && (
+                      <div className="rounded border p-2 text-xs text-muted-foreground">
+                        <p className="font-medium">Latest version</p>
+                        <p className="whitespace-pre-wrap break-words">{comment.body}</p>
+                      </div>
+                    )}
                     <Textarea
                       aria-label="Edit comment text"
                       value={editDraft}
@@ -315,7 +430,6 @@ export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
                       onChange={(e) => setEditDraft(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) handleSaveEdit(comment);
-                        if (e.key === "Escape") setEditingId(null);
                       }}
                       autoFocus
                     />

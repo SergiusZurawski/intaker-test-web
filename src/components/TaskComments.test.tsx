@@ -300,3 +300,140 @@ describe("TaskComments — editing and deleting", () => {
     expect(mocked.deleteComment).not.toHaveBeenCalled();
   });
 });
+
+describe("TaskComments — nothing the user typed or sent gets lost", () => {
+  const startEditing = async (text: string) => {
+    fireEvent.click(await screen.findByLabelText("Edit comment"));
+    fireEvent.change(screen.getByLabelText("Edit comment text"), { target: { value: text } });
+  };
+  const save = () => fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+  it("keeps text typed while a failing send was in flight", async () => {
+    mocked.getComments.mockResolvedValue(page([]));
+    const request = deferred<CommentDto>();
+    mocked.createComment.mockReturnValue(request.promise);
+    render(<TaskComments taskId={TASK_ID} />);
+    await screen.findByText(/No comments yet/);
+
+    typeComment("first");
+    fireEvent.click(sendButton());
+    typeComment("second");
+    request.reject({ message: "boom", status: 500 });
+
+    await waitFor(() => expect(newCommentBox()).toHaveValue("first\n\nsecond"));
+  });
+
+  it("on a conflict keeps the edit open next to the latest version and saves with the new rowVersion", async () => {
+    const original = comment({ body: "v1", rowVersion: "old" });
+    const latest = { ...original, body: "from another tab", rowVersion: "new" };
+    mocked.getComments.mockResolvedValueOnce(page([original])).mockResolvedValueOnce(page([latest]));
+    mocked.updateComment
+      .mockRejectedValueOnce({ message: "conflict", status: 409 })
+      .mockResolvedValueOnce({ ...latest, body: "my rewrite", rowVersion: "newer" });
+    render(<TaskComments taskId={TASK_ID} />);
+
+    await startEditing("my rewrite");
+    save();
+
+    expect(await screen.findByText("from another tab")).toBeInTheDocument();
+    expect(screen.getByLabelText("Edit comment text")).toHaveValue("my rewrite");
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+    save();
+    await waitFor(() => expect(screen.queryByLabelText("Edit comment text")).not.toBeInTheDocument());
+    expect(screen.getByText("my rewrite")).toBeInTheDocument();
+    expect(mocked.updateComment).toHaveBeenLastCalledWith(TASK_ID, original.id, "my rewrite", "new");
+  });
+
+  it("after a conflict loads far enough back to find the edited comment", async () => {
+    const old = comment({ body: "old one", createdAtUtc: "2026-01-01T10:00:00Z" });
+    const recent = comment({ body: "recent", canEdit: false, createdAtUtc: "2026-01-02T10:00:00Z" });
+    mocked.getComments
+      .mockResolvedValueOnce(page([recent], "cursor"))
+      .mockResolvedValueOnce(page([old]))
+      .mockResolvedValueOnce(page([recent], "cursor"))
+      .mockResolvedValueOnce(page([{ ...old, body: "old one, changed" }]));
+    mocked.updateComment.mockRejectedValue({ message: "conflict", status: 409 });
+    render(<TaskComments taskId={TASK_ID} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Load earlier comments" }));
+
+    await startEditing("my rewrite");
+    save();
+
+    expect(await screen.findByText("old one, changed")).toBeInTheDocument();
+    expect(screen.getByLabelText("Edit comment text")).toHaveValue("my rewrite");
+    expect(screen.getAllByText("recent")).toHaveLength(1);
+  });
+
+  it("moves the edit to the new comment box when the comment was deleted elsewhere", async () => {
+    const original = comment({ body: "v1" });
+    mocked.getComments
+      .mockResolvedValueOnce(page([original]))
+      .mockResolvedValueOnce(page([{ ...original, body: null, isDeleted: true, canEdit: false, canDelete: false }]));
+    mocked.updateComment.mockRejectedValue({ message: "gone", status: 404 });
+    render(<TaskComments taskId={TASK_ID} />);
+
+    await startEditing("my rewrite");
+    save();
+
+    expect(await screen.findByText("Comment deleted")).toBeInTheDocument();
+    expect(newCommentBox()).toHaveValue("my rewrite");
+  });
+
+  it("keeps the edit open when the reload after a conflict fails", async () => {
+    mocked.getComments
+      .mockResolvedValueOnce(page([comment({ body: "v1" })]))
+      .mockRejectedValueOnce({ message: "down", status: 500 });
+    mocked.updateComment.mockRejectedValue({ message: "conflict", status: 409 });
+    render(<TaskComments taskId={TASK_ID} />);
+
+    await startEditing("my rewrite");
+    save();
+
+    await waitFor(() => expect(toastMock).toHaveBeenCalledWith(expect.objectContaining({ title: "Failed to reload comments" })));
+    expect(screen.getByLabelText("Edit comment text")).toHaveValue("my rewrite");
+  });
+
+  it("sends an edit once when Ctrl+Enter is pressed twice", async () => {
+    mocked.getComments.mockResolvedValue(page([comment({ body: "v1" })]));
+    mocked.updateComment.mockReturnValue(deferred<CommentDto>().promise);
+    render(<TaskComments taskId={TASK_ID} />);
+
+    await startEditing("v2");
+    const box = screen.getByLabelText("Edit comment text");
+    fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+
+    expect(mocked.updateComment).toHaveBeenCalledTimes(1);
+  });
+
+  it("still shows a comment that was saved before the thread finished loading", async () => {
+    const thread = deferred<CommentPageDto>();
+    mocked.getComments.mockReturnValue(thread.promise);
+    mocked.createComment.mockResolvedValue(comment({ body: "early bird", createdAtUtc: new Date().toISOString() }));
+    const onCountChange = vi.fn();
+    render(<TaskComments taskId={TASK_ID} onCountChange={onCountChange} />);
+
+    typeComment("early bird");
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(onCountChange).toHaveBeenCalledWith(1));
+    thread.resolve(page([comment({ body: "older" })]));
+
+    expect(await screen.findByText("older")).toBeInTheDocument();
+    expect(screen.getByText("early bird")).toBeInTheDocument();
+  });
+
+  it("says when the thread could not be loaded, and loads it on Try again", async () => {
+    mocked.getComments
+      .mockRejectedValueOnce({ message: "down", status: 500 })
+      .mockResolvedValueOnce(page([comment({ body: "hello" })]));
+    render(<TaskComments taskId={TASK_ID} />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load comments.");
+    expect(screen.queryByText(/No comments yet/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("hello")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
