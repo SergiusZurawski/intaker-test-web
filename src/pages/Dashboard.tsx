@@ -39,7 +39,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { Plus, Loader2, Pencil } from "lucide-react";
+import { Plus, Loader2, Pencil, MessageSquare } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import {
   DragDropContext,
@@ -106,6 +106,16 @@ const TaskCard = React.forwardRef<
                   </>
                 ) : (
                   <span className="text-xs text-muted-foreground italic">Unassigned</span>
+                )}
+                {task.commentCount > 0 && (
+                  <span
+                    className="ml-auto flex items-center gap-0.5 text-xs text-muted-foreground"
+                    title={`${task.commentCount} comment${task.commentCount === 1 ? "" : "s"}`}
+                    aria-label={`${task.commentCount} comment${task.commentCount === 1 ? "" : "s"}`}
+                  >
+                    <MessageSquare className="h-3 w-3" />
+                    {task.commentCount}
+                  </span>
                 )}
               </div>
             </CardContent>
