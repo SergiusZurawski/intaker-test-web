@@ -239,6 +239,24 @@ describe("TaskComments — adding", () => {
 });
 
 describe("TaskComments — editing and deleting", () => {
+  it("while editing counts the edit's characters and hides the new comment box, keeping its draft", async () => {
+    mocked.getComments.mockResolvedValue(page([comment({ body: "hello" })]));
+    render(<TaskComments taskId={TASK_ID} />);
+    await screen.findByText("hello");
+    typeComment("half written");
+
+    fireEvent.click(screen.getByLabelText("Edit comment"));
+    expect(screen.getByText("5/2000")).toBeInTheDocument();
+    expect(screen.queryByLabelText("New comment")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Edit comment text"), { target: { value: "hello all" } });
+    expect(screen.getByText("9/2000")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(newCommentBox()).toHaveValue("half written");
+    expect(screen.getByText("12/2000")).toBeInTheDocument();
+  });
+
   it("saves an edit and shows the edited text", async () => {
     const original = comment({ body: "draft" });
     mocked.getComments.mockResolvedValue(page([original]));

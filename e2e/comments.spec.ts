@@ -133,6 +133,12 @@ test("a long thread opens at the newest comment and follows what you send", asyn
   await comments.getByLabel("New comment").press("Control+Enter");
   await expect(comments.getByText("my reply")).toBeInViewport();
 
+  // Editing the last comment shows the whole edit box: text, counter and buttons.
+  await comments.getByLabel("Edit comment").last().click();
+  await expect(comments.getByText("8/2000")).toBeInViewport({ ratio: 1 });
+  await expect(comments.getByRole("button", { name: "Save" })).toBeInViewport({ ratio: 1 });
+  await comments.getByRole("button", { name: "Cancel" }).click();
+
   // Same place after opening and cancelling the task edit form.
   await dialog.getByRole("button", { name: "Edit", exact: true }).click();
   await dialog.getByRole("button", { name: "Cancel" }).click();

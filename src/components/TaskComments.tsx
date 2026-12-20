@@ -61,6 +61,16 @@ const joinText = (first: string, second: string) => (second.trim() ? `${first}\n
 
 const isConflictOrGone = (err: ErrorResponse) => err.status === 409 || err.status === 404;
 
+/** "10/2000": the length that counts towards the limit (the API trims the text). */
+function CharacterCount({ text, max }: { text: string; max: number }) {
+  const length = text.trim().length;
+  return (
+    <span className={`text-xs ${length > max ? "text-destructive" : "text-muted-foreground"}`}>
+      {length}/{max}
+    </span>
+  );
+}
+
 export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
   const { toast } = useToast();
   const { comments: limits } = useUiSettings();
@@ -105,6 +115,12 @@ export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
     scrollToNewest.current = false;
     keepPositionFrom.current = null;
   }, [items, loading]);
+
+  // The edit box is taller than the comment it replaces: keep all of it, including Save, in view.
+  const editBoxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (editingId) editBoxRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [editingId, editConflict]);
 
   const showError = useCallback(
     (title: string, err: unknown) => {
@@ -180,6 +196,8 @@ export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
 
   const trimmedDraft = draft.trim();
   const draftTooLong = trimmedDraft.length > limits.maxLength;
+  // Looked up in the thread, so the new comment box comes back even if the edited comment is gone.
+  const isEditing = items.some((c) => c.id === editingId && !c.isDeleted);
   const canSend = trimmedDraft.length > 0 && !draftTooLong && !sending;
 
   const handleSend = async () => {
@@ -411,6 +429,7 @@ export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
                 ) : editingId === comment.id ? (
                   // data-cancel-on-escape: tells the task dialog that Escape here cancels the edit only.
                   <div
+                    ref={editBoxRef}
                     className="space-y-2 mt-1"
                     data-cancel-on-escape
                     onKeyDown={(e) => {
@@ -433,14 +452,17 @@ export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
                       }}
                       autoFocus
                     />
-                    <div className="flex justify-end gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="mr-auto">
+                        <CharacterCount text={editDraft} max={limits.maxLength} />
+                      </span>
                       <Button variant="outline" size="sm" onClick={() => setEditingId(null)} disabled={savingEdit}>
                         Cancel
                       </Button>
                       <Button
                         size="sm"
                         onClick={() => handleSaveEdit(comment)}
-                        disabled={savingEdit || !editDraft.trim()}
+                        disabled={savingEdit || !editDraft.trim() || editDraft.trim().length > limits.maxLength}
                       >
                         {savingEdit && <Loader2 className="h-3 w-3 animate-spin mr-1.5" />}
                         Save
@@ -457,30 +479,31 @@ export function TaskComments({ taskId, onCountChange }: TaskCommentsProps) {
         </div>
       )}
 
-      <div className="space-y-1.5">
-        <Textarea
-          aria-label="New comment"
-          placeholder="Write a comment… (Ctrl+Enter to send)"
-          value={draft}
-          maxLength={limits.maxLength}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-              e.preventDefault();
-              handleSend();
-            }
-          }}
-        />
-        <div className="flex items-center justify-between">
-          <span className={`text-xs ${draftTooLong ? "text-destructive" : "text-muted-foreground"}`}>
-            {trimmedDraft.length}/{limits.maxLength}
-          </span>
-          <Button size="sm" onClick={handleSend} disabled={!canSend}>
-            {sending && <Loader2 className="h-3 w-3 animate-spin mr-1.5" />}
-            Comment
-          </Button>
+      {/* One box at a time: while editing, only the edit box is shown. The unsent draft is kept. */}
+      {!isEditing && (
+        <div className="space-y-1.5">
+          <Textarea
+            aria-label="New comment"
+            placeholder="Write a comment… (Ctrl+Enter to send)"
+            value={draft}
+            maxLength={limits.maxLength}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                handleSend();
+              }
+            }}
+          />
+          <div className="flex items-center justify-between">
+            <CharacterCount text={draft} max={limits.maxLength} />
+            <Button size="sm" onClick={handleSend} disabled={!canSend}>
+              {sending && <Loader2 className="h-3 w-3 animate-spin mr-1.5" />}
+              Comment
+            </Button>
+          </div>
         </div>
-      </div>
+      )}
 
       <AlertDialog open={deleteTarget !== null} onOpenChange={(open) => !open && setDeleteTarget(null)}>
         <AlertDialogContent>
